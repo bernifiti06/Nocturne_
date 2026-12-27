@@ -1,4 +1,25 @@
 // Funció serverless de Vercel per crear la rutina nocturna.
+// Models de Gemini a provar, per ordre. El model antic "gemini-2.0-flash" ja no existeix
+// (Google el va retirar l'1 de juny de 2026), per això les crides fallaven.
+const MODELS = [process.env.GEMINI_MODEL, 'gemini-3.6-flash', 'gemini-2.5-flash', 'gemini-3.1-flash-lite'].filter(Boolean);
+
+async function callGemini(apiKey, body) {
+  for (const model of MODELS) {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify(body)
+    });
+    if (r.ok) return { ok: true, data: await r.json() };
+    const txt = (await r.text()).slice(0, 400);
+    console.error('Error de Gemini amb el model', model, '→', r.status, txt); // es veu a Vercel → Logs
+    // Si el problema és la clau, no té sentit provar altres models
+    if (r.status === 401 || r.status === 403 || (r.status === 400 && /api key/i.test(txt))) return { ok: false, keyProblem: true };
+  }
+  return { ok: false };
+}
+const textOf = d => (d?.candidates?.[0]?.content?.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join('\n').trim();
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ valid: false, reason: 'Mètode no permès.' });
@@ -23,25 +44,11 @@ export default async function handler(req, res) {
 Hora de sopar: ${String(sopar).slice(0, 5)}. Hora de dormir: ${String(dormir).slice(0, 5)}. Dificultats: ${String(habits).slice(0, 500)}${context}`;
 
   try {
-    const r = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: { responseMimeType: 'application/json', thinkingConfig: { thinkingBudget: 0 } }
-        })
-      }
-    );
-
-    if (!r.ok) {
-      console.error('Error de Gemini:', await r.text());
-      return res.status(502).json({ valid: false, reason: 'Error contactant amb la IA.' });
+    const g = await callGemini(apiKey, { contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { responseMimeType: 'application/json' } });
+    if (!g.ok) {
+      return res.status(502).json({ valid: false, reason: g.keyProblem ? 'La clau GEMINI_API_KEY no és vàlida o ha caducat.' : 'Error contactant amb la IA.' });
     }
-
-    const data = await r.json();
-    const raw = data?.candidates?.[0]?.content?.parts?.map(p => p.text).join('') || '{}';
+    const raw = textOf(g.data).replace(/```json|```/g, '').trim() || '{}';
     return res.status(200).json(JSON.parse(raw));
   } catch (err) {
     console.error(err);
